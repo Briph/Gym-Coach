@@ -1,0 +1,35 @@
+import os,pathlib
+APP_URL=pathlib.Path(os.environ.get("APP", pathlib.Path(__file__).resolve().parent.parent/"index.html")).resolve().as_uri()
+OUT=os.environ.get("OUT","/tmp")
+from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    b=p.chromium.launch(executable_path=os.environ.get("CHROME") or None)
+    pg=b.new_context(viewport={'width':390,'height':844},device_scale_factor=2,has_touch=True,is_mobile=True).new_page()
+    errs=[];pg.on('pageerror',lambda e:errs.append(str(e)))
+    pg.route('**/fonts.g*/**',lambda r:r.abort())
+    pg.goto(APP_URL);pg.wait_for_timeout(400)
+    for i in range(5): pg.tap('[data-a=obNext]')
+    pg.wait_for_timeout(500);pg.screenshot(path=os.path.join(OUT,'h1.png'))
+    pg.tap('[data-a=choose]');pg.wait_for_timeout(300);pg.screenshot(path=os.path.join(OUT,'h2.png'));pg.evaluate('closeSheet()')
+    pg.tap('.big-hero [data-a=start]');pg.wait_for_timeout(300);pg.screenshot(path=os.path.join(OUT,'h3.png'))
+    pg.tap('[data-a=go][data-g]');pg.wait_for_timeout(500);pg.screenshot(path=os.path.join(OUT,'h4.png'))
+    pg.tap('[data-a=pStep][data-f=kg][data-d^="5"], [data-a=pStep][data-f=kg]:not([data-d^="-"])');pg.tap('[data-a=pStep][data-f=kg]:not([data-d^="-"])')
+    pg.tap('[data-a=pDone]');pg.wait_for_timeout(400);pg.screenshot(path=os.path.join(OUT,'h5.png'))
+    pg.tap('[data-a=pRestSkip]');pg.wait_for_timeout(500);pg.tap('[data-a=pDone]');pg.tap('[data-a=pRestSkip]');pg.wait_for_timeout(500);pg.tap('[data-a=pDone]');pg.wait_for_timeout(300)
+    pg.screenshot(path=os.path.join(OUT,'h6.png'))
+    pg.tap('[data-a=pRate][data-r=medium]');pg.wait_for_timeout(300);pg.screenshot(path=os.path.join(OUT,'h7.png'))
+    print('saved first:',pg.evaluate("Object.values(state.active.entries).filter(e=>e.saved).length"),'plan',pg.evaluate("JSON.stringify(Object.values(state.plans)[0])")[:120])
+    pg.tap('[data-a=pNextEx]');pg.wait_for_timeout(300)
+    # skip rest of exercises
+    for i in range(8):
+        if pg.locator('[data-a=pSkip]').count(): pg.tap('[data-a=pSkip] >> nth=0');pg.wait_for_timeout(150)
+    pg.screenshot(path=os.path.join(OUT,'h8.png'))
+    pg.tap('[data-a=pFinish]') if pg.locator('[data-a=pFinish]').count() else pg.tap('[data-a=playClose] >> nth=0')
+    pg.wait_for_timeout(600);print('summary shown',pg.locator('.sum-hero').count());pg.evaluate('closeSheet()')
+    pg.evaluate('closeSheet()') if False else None
+    pg.tap('[data-a=flow][data-k=warmup]');pg.wait_for_timeout(1200);pg.screenshot(path=os.path.join(OUT,'h9.png'))
+    pg.tap('[data-a=pNext]');pg.tap('[data-a=pPause]');pg.wait_for_timeout(1200);a=pg.inner_text('#pNum');pg.wait_for_timeout(1200);print('paused holds',a==pg.inner_text('#pNum'))
+    pg.tap('.p-x');pg.tap('[data-a=hiitOpen]');pg.wait_for_timeout(200);pg.tap('[data-a=hiitGo][data-i="0"]');pg.wait_for_timeout(800);pg.screenshot(path=os.path.join(OUT,'h10.png'));pg.tap('.p-x')
+    pg.tap('[data-a=tab][data-v=hist]');pg.wait_for_timeout(400);pg.screenshot(path=os.path.join(OUT,'h11.png'),full_page=True)
+    w=pg.evaluate("[document.documentElement.scrollWidth,innerWidth]");print('overflow',w)
+    print(errs)

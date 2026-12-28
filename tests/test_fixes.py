@@ -199,7 +199,65 @@ with sync_playwright() as p:
     check('10d inside Claude: no home-screen files, no offline worker',
           pg.evaluate("!document.querySelector('link[rel=manifest]')&&!document.querySelector('link[rel=apple-touch-icon]')"))
     pg.context.close()
+
+    # ---------- 11. backing off means about 10%, and never more weight on a light day ----------
+    pg = page(b); pg.goto(APP_URL); pg.wait_for_timeout(300); onboard(pg)
+    LOG = '''(id,sets,rating,check)=>{sessions.unshift({id:'t'+sessions.length,date:new Date(Date.now()-864e5+sessions.length*1000).toISOString(),template:'full',name:'T',dur:1800000,
+        check:check||null,entries:[{id,name:id,rating:rating||'medium',sets:sets.map(([kg,reps])=>({kg,reps}))}]})}'''
+    pg.evaluate("window.LOG=" + LOG + ";window.HARD=(id,kg,reps)=>progress(id,{kg,reps,sets:3,hard:1},[1,2,3].map(()=>({kg:String(kg),reps:String(reps)})),'hard').kg")
+    drops = pg.evaluate("[['leg-curl',22],['leg-curl',31],['preacher-curl',7],['db-bench',20],['leg-press',100],['leg-curl',60]].map(([id,kg])=>[id,kg,HARD(id,kg,10)])")
+    check('11a back-off is about 10% on light and heavy weights', all(0.84 * kg <= nk < kg for _, kg, nk in drops) and drops[4][2] == 90, drops)
+    pg.evaluate("LOG('leg-curl',[[19.7,12],[20.9,10],[22,8]])")
+    r = pg.evaluate("HARD('leg-curl',22,10)")
+    check('11b back-off picks a weight used before when one is close', r == 19.7, r)
+    r = pg.evaluate("(()=>{state.active={check:{energy:'tired'},entries:{},exIds:[]};const o=[['preacher-curl',7],['db-bench',10],['leg-curl',8],['leg-press',100]].map(([id,kg])=>{state.plans[id]={kg,reps:10,sets:3};const k=eff(id).kg;delete state.plans[id];return [id,kg,k]});state.active=null;return o})()")
+    check('11c light day is lighter, by about 10%', all(0.84 * kg <= k < kg for _, kg, k in r), r)
+
+    # ---------- 12. rising 12 / 10 / 8 sets ----------
+    pg.evaluate("state.plans['leg-curl']={kg:17,reps:10,sets:3,easy:0,hard:0,why:'cut back'};save();openSheet(sEx,'leg-curl')")
+    pg.select_option('[data-ch=style]', 'rise'); pg.wait_for_timeout(100)
+    pl = pg.evaluate("state.plans['leg-curl']")
+    check('12a switching to 12/10/8 starts from the last workout, not the cut-back target', pl['kg'] == 22 and pl['reps'] == 8, pl)
+    check('12b target reads clearly and weight jumps are automatic', '12 / 10 / 8' in pg.inner_text('#sheetPanel .target') and pg.input_value('[data-ch=inc]') == '' and pg.locator('[data-ch=range]').count() == 0)
+    pg.evaluate("closeSheet();ACT.start({t:'full'})"); pg.tap('[data-a=go]:not([data-g])'); pg.wait_for_timeout(100)
+    pg.evaluate("ACT.addToWo({id:'leg-curl'});openSheet(sLog,'leg-curl')"); pg.wait_for_timeout(100)
+    pre = pg.evaluate("state.active.entries['leg-curl'].sets.map(s=>s.kg+'x'+s.reps).join(' ')")
+    check('12c all three sets are filled in, rising', pre == '19.7x12 20.9x10 22x8', pre)
+    pg.tap('[data-r=medium]'); pg.tap('[data-a=saveLog]'); pg.wait_for_timeout(100)
+    pl = pg.evaluate("state.plans['leg-curl']")
+    check('12d logging it as planned moves forward instead of "fell short"', pl['kg'] == 22 and pl['reps'] == 9, pl)
+    R = "(top,reps,rating,hard)=>{const o=progressRise('leg-curl',{kg:top,reps:8,sets:3,hard:hard||0},[{kg:19.7,reps:12},{kg:20.9,reps:10},{kg:top,reps}],rating);return [o.kg,o.reps,o.hard]}"
+    r = pg.evaluate("(()=>{const R=" + R + ";return {ten:R(22,10,'medium'),easy:R(22,8,'easy'),hard1:R(22,8,'hard'),hard2:R(22,8,'hard',1),short:R(22,6,'medium'),shortHard:R(22,6,'hard')}})()")
+    check('12e top set: 10 reps or Easy adds a small step, Hard once repeats, twice backs off 10%',
+          r == {'ten': [23.1, 8, 0], 'easy': [23.1, 8, 0], 'hard1': [22, 8, 1], 'hard2': [19.7, 8, 0], 'short': [22, 8, 0], 'shortHard': [19.7, 8, 0]}, r)
+    pg.evaluate("LOG('leg-curl',[[20.9,12],[22,10],[23.5,8]])")
+    r = pg.evaluate("stepUp('leg-curl',22,[{kg:20.9},{kg:22}])")
+    check('12f next weight up is one the machine has, when it has been used before', r == 23.5, r)
+    pg.evaluate("LOG('leg-ext',[[30,12],[32,10],[34,8]]);LOG('leg-ext',[[27,12],[29,10],[30.5,8]],'medium',{energy:'tired'});setStyle('leg-ext','rise')")
+    r = pg.evaluate("state.plans['leg-ext'].kg"); check('12g a light day is not used as the starting point', r == 34, r)
+    pg.evaluate("ACT.addToWo({id:'leg-press'});state.plans['leg-press']={kg:80,reps:10,sets:3};ensureEntry('leg-press').sets[0].kg='77';setStyle('leg-press','rise')")
+    r = pg.evaluate("state.active.entries['leg-press'].sets[0].kg"); check('12h numbers already typed survive a style change', r == '77', r)
+    pg.evaluate("state.plans['chest-press']={kg:40,reps:10,sets:3};setStyle('chest-press','pyr')")
+    r = pg.evaluate("ensureEntry('chest-press').sets.map(s=>s.kg)"); check('12i switching to Pyramid keeps its heaviest set', len(r) == 5 and r[-1] == '40', r)
+    r = pg.evaluate("[!isRise('push-up'),(state.cfg['assist-pullup']={style:'rise'},!isRise('assist-pullup')),targetText('lat-pulldown')]")
+    check('12j not offered where it makes no sense, and other exercises are unchanged', r[0] and r[1] and '12 / 10' not in r[2], r)
+    errs6 = pg.errs; bk = pg.evaluate("JSON.stringify({app:'gymcoach',v:1,state,sessions})"); n = pg.evaluate("sessions.length"); pg.context.close()
+
+    # ---------- 13. restore a backup from the first setup screen ----------
+    pg = page(b); pg.goto(APP_URL); pg.wait_for_timeout(300)
+    shown = pg.locator('#ob [data-a=obRestore]').count() == 1
+    if shown:
+        pg.tap('#ob [data-a=obRestore]'); pg.fill('#ob textarea', 'not a backup'); pg.tap('[data-a=obImport]'); pg.wait_for_timeout(150)
+        msg = pg.locator('#ob .notice').count() == 1 and pg.input_value('#ob textarea') == 'not a backup'
+        size = pg.evaluate("parseFloat(getComputedStyle(document.querySelector('#ob textarea')).fontSize)")
+        pg.fill('#ob textarea', bk); pg.tap('[data-a=obImport]'); pg.wait_for_timeout(300)
+        check('13a a bad paste explains itself and can be fixed', msg and size >= 16, [msg, size])
+        check('13b restoring skips setup and brings everything back', pg.evaluate("sessions.length") == n and pg.evaluate("state.cfg['leg-curl'].style") == 'rise' and pg.locator('#ob.hidden').count() == 1)
+        pg.reload(); pg.wait_for_timeout(300); check('13c still there after reopening', pg.evaluate("sessions.length") == n)
+        pg.evaluate("ACT.editProfile();ACT.obBack()"); check('13d not offered over existing data', pg.locator('#ob [data-a=obRestore]').count() == 0)
+    else: check('13 restore is offered on the first setup screen', False)
+    errs7 = pg.errs; pg.context.close()
     b.close()
 
-for e in errs1 + errs2 + errs3 + errs4 + errs5: check('no js errors', False, e)
+for e in errs1 + errs2 + errs3 + errs4 + errs5 + errs6 + errs7: check('no js errors', False, e)
 print('\nTOTAL FAILURES', len(fails))

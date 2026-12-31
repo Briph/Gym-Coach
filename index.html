@@ -962,10 +962,36 @@ function defaultState(){return{v:1,at:0,plans:{},notes:{},cfg:{},custom:[],activ
 function isCardio(id){return getEx(id).kind==='cardio'}
 
 /* ================= STORAGE ================= */
+/* Saved data and backups are checked before use, so a damaged or tampered one can't stop the app opening or run code in it.
+   Good data comes out unchanged. Text people type (FREE, and notes) is left alone because it's always escaped when shown;
+   in everything else (ids, ratings, dates…) the characters that could break out of the page's HTML are removed. */
+const FREE=new Set(['name','why','notice','pr']);
+const isObj=x=>!!x&&typeof x==='object'&&!Array.isArray(x);
+function scrub(v,k){if(typeof v==='string')return FREE.has(k)?v:v.replace(/[<>"]/g,'');if(Array.isArray(v))return v.map(x=>scrub(x,k));if(!isObj(v))return v;
+  const o={};for(const i in v){const j=i.replace(/[<>"]/g,'');if(j!=='__proto__')o[j]=k==='notes'?(typeof v[i]==='string'?v[i]:''):scrub(v[i],i)}return o}
+function cleanEntry(e){if(!Array.isArray(e.sets))e.sets=[];e.sets=e.sets.filter(isObj);if('cardio' in e&&!isObj(e.cardio))delete e.cardio;return e}
+function cleanCheck(w){if(w.check!=null&&!isObj(w.check))w.check=null;if(w.check&&!Array.isArray(w.check.sore))w.check.sore=[]}
+function cleanPairs(w){if('sup' in w)w.sup=Array.isArray(w.sup)?w.sup.filter(p=>Array.isArray(p)&&p.length===2):[]}
+/* a workout that's still open, or waiting to be filled in */
+function cleanOpen(w){if(!isObj(w)||!Array.isArray(w.exIds)||!(+w.started>0))return null;w.exIds=w.exIds.filter(i=>typeof i==='string');if(!isObj(w.entries))w.entries={};
+  for(const i in w.entries){if(isObj(w.entries[i]))cleanEntry(w.entries[i]);else delete w.entries[i]}if('skipped' in w&&!Array.isArray(w.skipped))w.skipped=[];cleanCheck(w);cleanPairs(w);return w}
+function cleanState(x){const s=isObj(x)?scrub(x):{};
+  for(const k of ['plans','notes','cfg','prs','settings','profile'])if(k in s&&!isObj(s[k]))delete s[k];
+  for(const k of ['custom','routines','body','days'])if(k in s&&!Array.isArray(s[k]))delete s[k];
+  for(const k of ['plans','cfg','prs'])for(const i in s[k]||{})if(!isObj(s[k][i]))delete s[k][i];
+  for(const i in s.cfg||{})if('range' in s.cfg[i]&&!(Array.isArray(s.cfg[i].range)&&s.cfg[i].range.length===2))delete s.cfg[i].range;
+  if(s.custom){const d={cat:'Other',kind:'machine',range:[8,12],inc:2.5,steps:[],tips:[]};s.custom=s.custom.filter(e=>isObj(e)&&e.id&&typeof e.id==='string');s.custom.forEach(e=>{for(const k in d)if(e[k]==null||Array.isArray(d[k])&&!Array.isArray(e[k]))e[k]=d[k]})}
+  if(s.routines){s.routines=s.routines.filter(r=>isObj(r)&&Array.isArray(r.ex));s.routines.forEach(r=>{r.ex=r.ex.filter(i=>typeof i==='string');cleanPairs(r)})}
+  if(s.body)s.body=s.body.filter(b=>isObj(b)&&+b.kg>0);
+  if('active' in s)s.active=cleanOpen(s.active);if('catchup' in s)s.catchup=cleanOpen(s.catchup);return s}
+/* finished workouts; `bad` counts the ones that were damaged */
+function cleanSessions(L,bad){const out=[];(Array.isArray(L)?L:[]).forEach(x=>{const s=isObj(x)?scrub(x):{};if(isNaN(Date.parse(s.date))){if(bad)bad.n++;return}
+  if(!Array.isArray(s.entries)){s.entries=[];if(bad)bad.n++}if(!s.id||typeof s.id!=='string')s.id=uid();
+  s.entries=s.entries.filter(e=>isObj(e)&&typeof e.id==='string');s.entries.forEach(cleanEntry);if(!(+s.dur>=0))s.dur=0;cleanCheck(s);out.push(s)});return out}
 let state=defaultState(),sessions=[];
 const store={mode:'local',phase:'connecting',db:null,uid:null,status:'Connecting…',ok:false,err:'',lastOk:0,synced:new Set(),pend:new Set(),skipWait:false,base:null,legacy:false,web:false};
 const LS='gymcoach.v1';let DBP='';
-function loadLocal(){try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j){state=Object.assign(defaultState(),j.state||{});sessions=j.sessions||[];(j.synced||[]).forEach(i=>store.synced.add(i));(j.pend||[]).forEach(i=>store.pend.add(i));
+function loadLocal(){try{const j=JSON.parse(localStorage.getItem(LS)||'null');if(j){state=Object.assign(defaultState(),cleanState(j.state));sessions=cleanSessions(j.sessions);(j.synced||[]).forEach(i=>store.synced.add(i));(j.pend||[]).forEach(i=>store.pend.add(i));
   /* base = the account's state.at this phone last synced with. Saved by older versions without it: keep their newest-wins rule */
   store.base=j.base!=null?j.base:null;store.legacy=!('base' in j)}}catch(e){}}
 function saveLocal(){try{localStorage.setItem(LS,JSON.stringify({state,sessions,synced:[...store.synced],pend:[...store.pend],base:store.base}))}catch(e){}}
@@ -998,6 +1024,8 @@ function mergeState(rs,loc){const m=Object.assign(defaultState(),rs);m.settings=
   const seen=new Set((m.body||[]).map(x=>x.d));m.body=(m.body||[]).concat((loc.body||[]).filter(x=>!seen.has(x.d))).sort((x,y)=>x.d<y.d?-1:1);
   m.notes=Object.assign({},loc.notes||{},rs.notes||{});m.cfg=Object.assign({},loc.cfg||{},rs.cfg||{});
   const ids=new Set((m.custom||[]).map(x=>x.id));m.custom=(m.custom||[]).concat((loc.custom||[]).filter(x=>!ids.has(x.id)));
+  /* routines: the account's, plus the user's own ones made on this phone, and pairs the account's copy has never had */
+  const mine=loc.routines||[],have=new Set((m.routines||[]).map(r=>r.id));m.routines=(m.routines||[]).map(r=>{const l=mine.find(x=>x.id===r.id);return l&&l.sup&&!r.sup?Object.assign({},r,{sup:l.sup}):r}).concat(mine.filter(r=>!r.prog&&!have.has(r.id)));
   if(!m.active&&loc.active)m.active=loc.active;
   if(!m.catchup&&loc.catchup)m.catchup=loc.catchup;
   return m}
@@ -1030,7 +1058,7 @@ async function initStore(){
       setStatus('Connecting…');await sleep(Math.min(20000,1500*2**i));if(run!==initRun)return}
   }
   let rs=null;const rsess=[];
-  snap.docs.forEach(d=>{const x=d.data();if(!x||typeof x.json!=='string')return;try{const o=JSON.parse(x.json);if(d.id==='state')rs=o;else if(d.id.indexOf('s-')===0)rsess.push(o)}catch(e){}});
+  snap.docs.forEach(d=>{const x=d.data();if(!x||typeof x.json!=='string')return;try{const o=JSON.parse(x.json);if(d.id==='state')rs=isObj(o)?cleanState(o):null;else if(d.id.indexOf('s-')===0)rsess.push(...cleanSessions([o]))}catch(e){}});
   const remoteIds=new Set(rsess.map(s=>s.id));
   /* keep local workouts the account hasn't got yet; drop ones that were synced before but deleted elsewhere */
   const localOnly=sessions.filter(s=>!remoteIds.has(s.id)&&!store.synced.has(s.id));
@@ -1325,7 +1353,7 @@ function renderOb(){const el=$('#ob');if(!needOb()&&!ob){el.className='ob hidden
   if(ob.restore){el.innerHTML=`<div class="ob-in${anim?' anim':''}"><h2 class="ob-q">Restore your backup</h2><p class="ob-p" style="text-align:left;margin-bottom:12px">Where your workouts are now, open Settings and tap <b>Copy backup</b>. Then paste it here.</p>${impBox()}<div class="ob-nav"><button class="btn" data-a="obRestore">Back</button><button class="btn primary" data-a="obImport">Restore</button></div></div>`;return}
   let h=`<div class="ob-in${anim?' anim':''}"><div class="ob-dots">${[0,1,2,3,4].map(i=>`<i class="${i<=S?'on':''}"></i>`).join('')}</div>`;
   if(S===0)h+=`<div class="ob-hero"><div class="ob-logo">${fig('db-bench')}</div><h1 class="ob-t">Your pocket<br><span>gym coach</span></h1><p class="ob-p">Step-by-step machine guides, a coach that tells you exactly what weight to lift next, and progress you can see.</p></div>
-    <label class="fld"><span>What should we call you?</span><input data-in="obname" value="${esc(ob.name)}" placeholder="Your first name"></label>${sessions.length||(state.profile&&state.profile.done)?'':'<button class="link" style="display:block;margin:14px auto 0;padding:10px" data-a="obRestore">Used Gym Coach before? Restore a backup</button>'}`;
+    <label class="fld"><span>What should we call you?</span><input data-in="obname" value="${esc(ob.name)}" placeholder="Your first name"></label>${!blankApp()?'':'<button class="link" style="display:block;margin:14px auto 0;padding:10px" data-a="obRestore">Used Gym Coach before? Restore a backup</button>'}`;
   if(S===1)h+=`<h2 class="ob-q">What's your main goal${ob.name?', '+esc(ob.name):''}?</h2><div class="ob-opts">${Object.entries(GOALS).map(([k,g])=>`<button class="ob-opt${ob.goal===k?' on':''}" data-a="obSet" data-k="goal" data-v="${k}"><span class="e">${g.e}</span><span><b>${g.n}</b><small>${g.d}</small></span></button>`).join('')}</div>`;
   if(S===2)h+=`<h2 class="ob-q">How experienced are you?</h2><div class="ob-opts">${[['new','🌱','New to the gym','Machines first, simple moves'],['some','📈','Some experience','I know my way around'],['pro','🦾','Experienced','Bring on the barbells']].map(o=>`<button class="ob-opt${ob.exp===o[0]?' on':''}" data-a="obSet" data-k="exp" data-v="${o[0]}"><span class="e">${o[1]}</span><span><b>${o[2]}</b><small>${o[3]}</small></span></button>`).join('')}</div>`;
   if(S===3)h+=`<h2 class="ob-q">Which days can you train?</h2><p class="ob-p" style="text-align:left">Pick at least 2. This sets your weekly goal and streak.</p><div class="ob-days">${[1,2,3,4,5,6,0].map(n=>`<button class="${ob.days.includes(n)?'on':''}" data-a="obDay" data-n="${n}">${DAYN[n]}</button>`).join('')}</div><div class="ob-p" style="text-align:left;margin-top:14px">${ob.days.length} day${ob.days.length===1?'':'s'} a week → <b style="color:var(--acc)">${PROG_NAME(ob.days.length)}</b></div>`;
@@ -1457,9 +1485,9 @@ function vWorkout(){
   if(left)h+=`<button class="btn primary block big" style="margin-bottom:12px" data-a="guided">▶ ${doneN?'Continue':'Start'} guided workout</button><div class="small mut" style="text-align:center;margin:-4px 0 12px">One exercise at a time, with a rest timer and voice coach. Or tap any exercise below to log it yourself.</div>`;
   h+=`<div class="tools" style="grid-template-columns:1fr 1fr"><button data-a="flow" data-k="warmup"><span>🤸</span><b>Warm-up first</b><small>5 min guided</small></button><button data-a="flow" data-k="stretch"><span>🧘</span><b>Stretch after</b><small>5 min guided</small></button></div>`;
   if(!a.exIds.length)h+=`<div class="empty">No exercises yet.<br>Tap “Add exercise” to build your workout.</div>`;
-  for(const [i,id] of a.exIds.entries()){const ex=getEx(id),e=a.entries[id];const saved=e&&e.saved,pw=pairOf(a,id);
-    h+=`<button class="wo-item${saved?' done':''}${pw&&a.exIds[i+1]===pw?' pa':pw&&a.exIds[i-1]===pw?' pb':''}" data-a="openLog" data-id="${id}"><div class="thumb">${fig(id)}</div><div class="info"><b>${esc(ex.name)}</b>${pw?`<div class="small mut">🔗 Combined with ${esc(getEx(pw).name)}</div>`:''}`+
-      (saved?`<div class="t">✓ ${esc(loggedText(id,e))} <span class="tag ${e.rating}">${RL[e.rating]}</span>${e.pr?' 🏆':''}</div><div class="small mut">Next: ${esc(targetText(id))}</div>`
+  const order=pairOrder(a);for(const [i,id] of order.entries()){const ex=getEx(id),e=a.entries[id];const saved=e&&e.saved,pw=pairOf(a,id);
+    h+=`<button class="wo-item${saved?' done':''}${pw&&order[i+1]===pw?' pa':pw?' pb':''}" data-a="openLog" data-id="${id}"><div class="thumb">${fig(id)}</div><div class="info"><b>${esc(ex.name)}</b>${pw?`<div class="small mut">🔗 Combined with ${esc(getEx(pw).name)}</div>`:''}`+
+      (saved?`<div class="t">✓ ${esc(loggedText(id,e))} ${rateTag(e.rating)}${e.pr?' 🏆':''}</div><div class="small mut">Next: ${esc(targetText(id))}</div>`
             :`<div class="t">${esc(targetText(id,true))}</div><div class="small mut">${esc(ex.equip||'')}${state.notes[id]?' · '+esc(state.notes[id]):''}</div>`)+`</div></button>`}
   if(a.skipped&&a.skipped.length)h+=`<div class="card small"><div class="eyebrow" style="margin-bottom:6px">Skipped today — tap to add back</div><div class="chips wrap">${a.skipped.map(i=>`<button class="chip" data-a="unskip" data-id="${i}">+ ${esc(getEx(i).name)}</button>`).join('')}</div></div>`;
   h+=`<div class="row" style="margin:6px 0 10px"><button class="btn" data-a="addEx">+ Add exercise</button><button class="btn" data-a="saveRoutine">${a.routineSaved?'Saved ✓':'Save as routine'}</button></div>`;
@@ -1507,7 +1535,7 @@ function vHist(){
     h+=`<div class="card"><div class="tpl" style="margin-bottom:8px"><div><h3>${esc(s.name)}</h3><div class="small mut">${d.toLocaleDateString('en-AU',{weekday:'short',day:'numeric',month:'short'})} · ${d.toLocaleTimeString('en-AU',{hour:'numeric',minute:'2-digit'})}${s.dur?' · '+Math.round(s.dur/60000)+' min':''} · ~${sessKcal(s)} kcal</div></div><button class="btn danger" style="padding:7px 11px;font-size:12px" data-a="delSess" data-id="${s.id}">${confirmKey==='del'+s.id?'Tap to confirm':'Delete'}</button></div>`;
     for(const e of s.entries){
       const line=e.cardio?cardioText(e.id,e.cardio):(()=>{const kg=workKg(e.id,e.sets);return `${e.sets.length} × ${e.sets.map(x=>x.reps).join('/')}${kg?' @ '+fmt(kg)+' kg':''}`})();
-      h+=`<div class="hist-ent"><span>${esc(e.name)}${e.pr?' 🏆':''}<br><span class="mut small">${esc(line)}</span></span><span class="tag ${e.rating}" style="align-self:center">${RL[e.rating]}</span></div>`}
+      h+=`<div class="hist-ent"><span>${esc(e.name)}${e.pr?' 🏆':''}<br><span class="mut small">${esc(line)}</span></span>${rateTag(e.rating,' style="align-self:center"')}</div>`}
     h+=`</div>`}
   return h;
 }
@@ -1541,10 +1569,10 @@ let pageY=0;
 function openSheet(fn,arg){if(!sheetFn)pageY=window.scrollY;sheetFn=fn;sheetArg=arg;const p=$('#sheetPanel');p.innerHTML='';$('#sheet').classList.remove('hidden');document.documentElement.classList.add('locked');renderSheet();p.scrollTop=0}
 function renderSheet(){if(!sheetFn)return;const p=$('#sheetPanel');const y=p.scrollTop;const det={};p.querySelectorAll('details[data-k]').forEach(d=>det[d.dataset.k]=d.open);
   p.innerHTML=sheetFn(sheetArg);p.querySelectorAll('details[data-k]').forEach(d=>{if(d.dataset.k in det)d.open=det[d.dataset.k]});hydrate(p);if(Math.abs(p.scrollTop-y)>1)p.scrollTop=y}
-function copyText(txt,ok){const fb=()=>{try{const t=document.createElement('textarea');t.value=txt;t.setAttribute('readonly','');t.style.cssText='position:fixed;top:0;left:0;opacity:0;font-size:16px';document.body.appendChild(t);t.select();t.setSelectionRange(0,txt.length);const r=document.execCommand('copy');t.remove();if(r)return ok()}catch(e){}manualCopy=txt;openSheet(sManual)};
+function copyText(txt,ok){const fb=()=>{try{const t=document.createElement('textarea');t.value=txt;t.setAttribute('readonly','');t.style.cssText='position:fixed;top:0;left:0;opacity:0;font-size:16px';document.body.appendChild(t);t.select();t.setSelectionRange(0,txt.length);const r=document.execCommand('copy');t.remove();if(r)return ok()}catch(e){}manualCopy=txt;manualOk=ok;openSheet(sManual)};
   try{if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(txt).then(ok,fb);else fb()}catch(e){fb()}}
-let manualCopy='',impText='',impErr='';
-function sManual(){return sheetHead('Copy','Copy manually')+`<p class="small mut" style="margin-bottom:8px">Your browser blocked automatic copying. Press and hold in the box, Select All, then Copy.</p><textarea readonly>${esc(manualCopy)}</textarea><button class="btn primary block" style="margin-top:10px" data-a="closeSheet">Done</button>`}
+let manualCopy='',manualOk=null,impText='',impErr='';
+function sManual(){return sheetHead('Copy','Copy manually')+`<p class="small mut" style="margin-bottom:8px">Your browser blocked automatic copying. Press and hold in the box, Select All, then Copy.</p><textarea readonly>${esc(manualCopy)}</textarea><button class="btn primary block" style="margin-top:10px" data-a="manualDone">Done</button>`}
 function impBox(){return `<textarea data-in="imp" placeholder="Paste backup here">${esc(impText)}</textarea>${impErr?`<div class="notice" style="margin-top:8px">${esc(impErr)}</div>`:''}`}
 function sImport(){return sheetHead('Settings','Restore backup')+`<p class="small mut" style="margin-bottom:8px">Paste a backup you copied earlier. This replaces everything currently in the app.</p>${impBox()}<button class="btn ${confirmKey==='imp'?'warn':'primary'} block" style="margin-top:10px" data-a="importData">${confirmKey==='imp'?'Tap again to replace all data':'Restore'}</button>`}
 function swapSheet(){const p=$('#sheetPanel');p.classList.remove('fade');renderSheet();p.scrollTo({top:0,behavior:'instant'});void p.offsetWidth;p.classList.add('fade')}
@@ -1630,8 +1658,9 @@ function sRoutine(rid){const r=(state.routines||[]).find(x=>x.id===rid);if(!r)re
 let chk={t:null,energy:'normal',sore:[],time:60};
 /* Combined sets (supersets): `sup` on a workout or routine holds pairs of exercise ids, [[a,b],…]. A pair only counts while both are in the list. */
 function pairOf(w,id){const L=(w&&(w.exIds||w.ex))||[],p=((w&&w.sup)||[]).find(x=>x.includes(id));if(!p||!L.includes(id))return null;const o=p[0]===id?p[1]:p[0];return L.includes(o)?o:null}
-function setPair(w,a,b){w.sup=(w.sup||[]).filter(p=>!p.includes(a)&&!p.includes(b));if(!b)return;
-  w.sup.push([a,b]);const k=w.exIds?'exIds':'ex';const L=w[k].filter(x=>x!==b);L.splice(L.indexOf(a)+1,0,b);w[k]=L}
+function setPair(w,a,b){w.sup=(w.sup||[]).filter(p=>!p.includes(a)&&!p.includes(b));if(b)w.sup.push([a,b])}
+/* the list with each pair side by side. The saved order isn't touched, so it comes back when a pair is undone */
+function pairOrder(w){const out=[];((w&&(w.exIds||w.ex))||[]).forEach(i=>{if(out.includes(i))return;out.push(i);const o=pairOf(w,i);if(o&&!out.includes(o))out.push(o)});return out}
 /* the user's own routine this workout came from, so combining is remembered for next time */
 function homeRoutine(){return (state.routines||[]).find(r=>r.id===state.active.template)}
 /* what comes after a ticked set: the other exercise's next open set, and whether to rest first (only once both are level) */
@@ -1644,7 +1673,7 @@ function sPair(arg){const rid=arg.routine,w=rid?state.routines.find(r=>r.id===ri
   const L=(w.exIds||w.ex).filter(i=>i!==id&&!isCardio(i)&&!(!rid&&w.entries[i]&&w.entries[i].saved));
   if(L.length)h+=`<div class="grid">${L.map(i=>{const o=pairOf(w,i);return `<button class="ex-card" data-a="doPair" data-id="${id}" data-to="${i}">${fig(i)}<b>${esc(getEx(i).name)}</b><span class="t">${o&&o!==id?'Combined with '+esc(getEx(o).name):esc(targetText(i))}</span></button>`}).join('')}</div>`;
   return h+`<button class="btn block" style="margin-top:12px" data-a="pairPick" data-id="${id}">Pick a different exercise</button>`}
-function planToday(){const t=getTpl(chk.t);let ex=t.ex.filter(i=>!chk.sore.includes(getEx(i).cat));const removed=t.ex.filter(i=>chk.sore.includes(getEx(i).cat));
+function planToday(){const t=getTpl(chk.t);let ex=pairOrder(t).filter(i=>!chk.sore.includes(getEx(i).cat));const removed=t.ex.filter(i=>chk.sore.includes(getEx(i).cat));
   const maxN=chk.time===30?4:chk.time===45?6:99;let cut=[];if(ex.length>maxN){cut=ex.slice(maxN);ex=ex.slice(0,maxN)}return{ex,removed,cut}}
 let newEx={name:'',cat:'Chest',kind:'machine'};
 function sNew(){
@@ -1713,7 +1742,7 @@ function startHiit(pr,figId){const steps=[{name:'Get ready',secs:10,cue:'Get rea
   openPlay(flowPlayer(pr.n+' intervals',steps))}
 /* --- guided workout --- */
 function guidedPlayer(){return{mode:'guided',ex:0,set:0,phase:'set',end:0,total:0,
-  ids(){return state.active?state.active.exIds:[]},
+  ids(){return pairOrder(state.active)},
   firstOpen(from){const L=this.ids();const sk=this.skipped||new Set();for(let i=from;i<L.length;i++){const e=state.active.entries[L[i]];if((!e||!e.saved)&&!sk.has(L[i]))return i}return -1},
   start(){const i=this.firstOpen(0);if(i<0){this.phase='done';renderPlay();return}this.openEx(i)},
   openEx(i){this.ex=i;const id=this.ids()[i];const e=ensureEntry(id);const ex=getEx(id);
@@ -1799,6 +1828,7 @@ function prWall(){const L=Object.entries(state.prs||{}).filter(([id,p])=>p&&p.e1
 
 /* ================= SIMPLER HOME ================= */
 const RL={easy:'Easy',medium:'Just right',hard:'Hard'};
+const rateTag=(r,st)=>RL[r]?`<span class="tag ${r}"${st||''}>${RL[r]}</span>`:'';
 function dashboard(){
   const p=state.profile||{};const goal=(state.days||[]).length||3;const wk=weekCount();const st=streak();
   const hr=new Date().getHours();const greet=hr<12?'Morning':hr<17?'Afternoon':'Evening';
@@ -1837,12 +1867,12 @@ function sLog(id){
   const ex=getEx(id),e=ensureEntry(id),p=eff(id),c=cfg(id),bw=ex.kind==='bw',cardio=ex.kind==='cardio';const pw=pairOf(state.active,id);
   let h=sheetHead(`${esc(ex.cat)} · ${esc(ex.equip||'')}`,esc(ex.name));
   if(e.saved){const n=state.plans[id];
-    h+=`<div class="result"><div class="ok">✓</div><h3>Logged: ${esc(loggedText(id,e))}</h3><div style="margin-top:6px"><span class="tag ${e.rating}">${RL[e.rating]}</span></div></div>`;
+    h+=`<div class="result"><div class="ok">✓</div><h3>Logged: ${esc(loggedText(id,e))}</h3><div style="margin-top:6px">${rateTag(e.rating)}</div></div>`;
     if(e.pr)h+=`<div class="pr">🏆 <div><b>Personal best!</b><br><span class="small">${esc(e.pr)}</span></div></div>`;
     h+=`<div class="target" style="margin-top:16px"><div class="eyebrow">Next time</div>${friendlyTarget(id,n)}<div class="why">${esc(n.why)}</div></div>
     ${pw&&!ensureEntry(pw).saved?`<button class="btn primary block" style="margin-bottom:8px" data-a="pairGo" data-id="${pw}">Now log ${esc(getEx(pw).name)} →</button>`:''}<div class="row"><button class="btn" data-a="editLog" data-id="${id}">Edit</button><button class="btn${pw&&!ensureEntry(pw).saved?'':' primary'}" data-a="closeSheet">Back to workout</button></div>`;
     return h}
-  if(pw)h+=`<div class="chips wrap" style="margin-bottom:4px">${[id,pw].sort((x,y)=>state.active.exIds.indexOf(x)-state.active.exIds.indexOf(y)).map(i=>`<button class="chip${i===id?' on':''}" data-a="${i===id?'':'pairGo'}" data-id="${i}">${esc(getEx(i).name)}</button>`).join('')}</div><div class="small mut" style="margin-bottom:10px">🔗 Combined: one set of each, then rest.</div>`;
+  if(pw)h+=`<div class="chips wrap" style="margin-bottom:4px">${pairOrder(state.active).filter(i=>i===id||i===pw).map(i=>`<button class="chip${i===id?' on':''}" data-a="${i===id?'':'pairGo'}" data-id="${i}">${esc(getEx(i).name)}</button>`).join('')}</div><div class="small mut" style="margin-bottom:10px">🔗 Combined: one set of each, then rest.</div>`;
   h+=`<div class="figbox">${fig(id)}</div>`;
   if(p){h+=`<div class="target"><div class="eyebrow">Today${p.light?' · light day':''}</div>${friendlyTarget(id,p)}`;
     if(!cardio&&p.kg&&usesPlates(id))h+=`<div class="plates" style="margin-top:10px"><span class="small mut">Each side:</span> ${plateHTML(p.kg,barFor(id))}</div>`;
@@ -1945,7 +1975,7 @@ function sProgram(){const P=PYR_PROGRAM;const loaded=(state.routines||[]).some(r
 const STALE_MS=4*3600e3;
 /* one exercise as it's kept in a finished workout */
 function logEntry(i,e){const o={id:i,name:getEx(i).name,rating:e.rating,target:e.target||null,pr:e.pr||null,sets:[]};
-  if(e.cardio)o.cardio={mins:+e.cardio.mins||0,level:e.cardio.level,incline:e.cardio.incline,dist:e.cardio.dist,cal:e.cardio.cal};else o.sets=e.sets.filter(x=>+x.reps>0).map(x=>({kg:+x.kg||0,reps:+x.reps}));return o}
+  if(e.cardio)o.cardio={mins:+e.cardio.mins||0,level:e.cardio.level,incline:e.cardio.incline,dist:e.cardio.dist,cal:e.cardio.cal};else o.sets=e.sets.filter(x=>+x.reps>0).map(x=>({kg:Math.max(0,+x.kg||0),reps:+x.reps}));return o}
 /* Forgotten workouts: when a workout is closed for being left open, the exercises not saved yet wait in state.catchup.
    The home screen offers to fill them in, and starting the next workout asks first. */
 let catchNext=null,catchErr='',catchEd=new Set();
@@ -2006,10 +2036,15 @@ function showRest(){const el=$('#rest');const left=Math.ceil((restEnd-Date.now()
 function newActive(t,ex,check,skipped){state.active={id:uid(),template:t.id,name:t.id==='custom'?'Custom Workout':t.name,started:Date.now(),exIds:ex,entries:{},check:check||null,skipped:skipped||[],sup:(t.sup||[]).map(p=>p.slice())};save();closeSheet();view='today';render();window.scrollTo(0,0)}
 function undoEntry(id,e){if(e.prevPlan)state.plans[id]=e.prevPlan;else delete state.plans[id];if(e.prevPr)state.prs[id]=e.prevPr;else delete state.prs[id];e.pr=null;e.saved=false}
 function readBackup(){let o;impErr='';try{o=JSON.parse(impText.trim())}catch(e){impErr='That doesn\'t look like a Gym Coach backup — paste the whole thing.';return null}
-  if(!o||!o.state||!Array.isArray(o.sessions)){impErr='That doesn\'t look like a Gym Coach backup.';return null}return o}
+  if(!o||!o.state||!Array.isArray(o.sessions)){impErr='That doesn\'t look like a Gym Coach backup.';return null}
+  const bad={n:0},list=cleanSessions(o.sessions,bad);if(!isObj(o.state)||(o.sessions.length&&!list.length)){impErr='This backup is damaged and can\'t be read. Nothing was changed.';return null}
+  return{state:cleanState(o.state),sessions:list,bad:bad.n}}
 function applyBackup(o){
     const old=sessions.slice();state=Object.assign(defaultState(),o.state);state.settings=Object.assign({rest:90,bar:20},o.state.settings||{});sessions=o.sessions.slice().sort((a,b)=>b.date<a.date?-1:1);
+    if(o.bad)state.notice=`Backup restored, but ${o.bad} workout${o.bad>1?'s':''} in it ${o.bad>1?'were':'was'} damaged, so some details are missing.`;
     confirmKey=null;save();old.filter(x=>!sessions.find(y=>y.id===x.id)).forEach(x=>delSession(x.id));sessions.forEach(x=>putSession(x));closeSheet();view='today';render();window.scrollTo(0,0)}
+/* nothing in the app yet: no workouts and setup not done */
+const blankApp=()=>!sessions.length&&!(state.profile&&state.profile.done);
 const ACT={
   tab(d){view=d.v;confirmKey=null;render();window.scrollTo(0,0)},
   backupGo(){ACT.tab({v:'set'});const c=$('#dataCard');if(c)c.scrollIntoView({block:'start'})},
@@ -2068,7 +2103,7 @@ const ACT={
   doPair(d){const rid=sheetArg&&sheetArg.routine,w=rid?state.routines.find(r=>r.id===rid):state.active,L=w.exIds||w.ex;if(!L.includes(d.to))L.push(d.to);setPair(w,d.id,d.to);
     const hr=!rid&&homeRoutine();if(hr&&hr.ex.includes(d.id)&&hr.ex.includes(d.to))setPair(hr,d.id,d.to);
     save();sheetErr='';if(rid)openSheet(sRoutine,rid);else openSheet(sLog,d.id)},
-  pairOff(d){const w=d.r?state.routines.find(r=>r.id===d.r):state.active;setPair(w,d.id,null);const hr=!d.r&&homeRoutine();if(hr)setPair(hr,d.id,null);save();renderSheet()},
+  pairOff(d){const w=d.r?state.routines.find(r=>r.id===d.r):state.active;const o=pairOf(w,d.id),hr=!d.r&&homeRoutine();setPair(w,d.id,null);if(hr&&o&&pairOf(hr,d.id)===o)setPair(hr,d.id,null);save();renderSheet()},
   pairGo(d){sheetErr='';openSheet(sLog,d.id);const t=$('#sheetPanel .sets');if(t)t.scrollIntoView({block:'center',behavior:'instant'})},
   addSet(d){const e=state.active.entries[d.id];const l=e.sets[e.sets.length-1]||{kg:'',reps:''};e.sets.push({kg:l.kg,reps:l.reps,done:false});save();renderSheet()},
   rmSet(d){const e=state.active.entries[d.id];if(e.sets.length>1)e.sets.pop();save();renderSheet()},
@@ -2102,8 +2137,8 @@ const ACT={
   day(d){const n=+d.n;state.days=(state.days||[]).includes(n)?state.days.filter(x=>x!==n):(state.days||[]).concat(n);save();render()},
   bar(d){state.settings.bar=+d.b;save();render()},
   setPlan(d){const id=d.id,old=state.plans[id]||{};
-    if(isCardio(id))state.plans[id]=Object.assign({},old,{mins:Math.max(1,parseInt(draft.mins)||20),level:parseFloat(draft.level)||0,easy:0,hard:0,why:'Target set manually.',at:Date.now()});
-    else{const kg=parseFloat(draft.kg)||0,reps=parseInt(draft.reps)||cfg(id).range[0],sets=Math.max(1,Math.min(8,parseInt(draft.sets)||3));state.plans[id]=Object.assign({},old,{kg,reps,sets,easy:0,hard:0,why:'Target set manually.',at:Date.now()})}
+    if(isCardio(id))state.plans[id]=Object.assign({},old,{mins:Math.max(1,parseInt(draft.mins)||20),level:Math.max(0,parseFloat(draft.level)||0),easy:0,hard:0,why:'Target set manually.',at:Date.now()});
+    else{const n=parseInt(draft.reps),kg=Math.max(0,parseFloat(draft.kg)||0),reps=n>0?n:cfg(id).range[0],sets=Math.max(1,Math.min(8,parseInt(draft.sets)||3));state.plans[id]=Object.assign({},old,{kg,reps,sets,easy:0,hard:0,why:'Target set manually.',at:Date.now()})}
     save();draft=null;renderSheet();const b=$('#sheetPanel [data-a=setPlan]');if(b){b.textContent='Saved ✓';b.classList.add('primary')}},
   clearPlan(d){if(confirmKey!=='clr'+d.id){armConfirm('clr'+d.id);return renderSheet()}delete state.plans[d.id];delete state.prs[d.id];confirmKey=null;draft=null;save();renderSheet()},
   delCustom(d){if(confirmKey!=='dc'+d.id){armConfirm('dc'+d.id);return renderSheet()}state.custom=state.custom.filter(e=>e.id!==d.id);delete state.plans[d.id];confirmKey=null;save();closeSheet()},
@@ -2113,10 +2148,10 @@ const ACT={
     const ex={id:'c-'+uid(),name:n,cat:k==='cardio'?'Cardio':newEx.cat,kind:k,equip:{machine:'Machine',cable:'Cable',db:'Dumbbells',bb:'Barbell',bw:'Bodyweight',cardio:'Cardio machine'}[k],range:def[0],inc:def[1],lvl:'Level',steps:[],tips:[],muscles:''};
     state.custom=(state.custom||[]).concat(ex);save();sheetErr='';
     if(state.active&&!state.active.exIds.includes(ex.id)){state.active.exIds.push(ex.id);save();openSheet(sLog,ex.id)}else closeSheet()},
-  obSet(d,el){ob[d.k]=d.v;el.parentNode.querySelectorAll('.ob-opt').forEach(b=>b.classList.toggle('on',b===el))},
-  obDay(d){const n=+d.n;ob.days=ob.days.includes(n)?ob.days.filter(x=>x!==n):ob.days.concat(n);renderOb()},
-  obNext(){if(ob.step===4)return finishOb();if(ob.step===3&&ob.days.length<2)return;ob.step++;renderOb();$('#ob').scrollTop=0},
-  obBack(){ob.step=Math.max(0,ob.step-1);renderOb()},
+  obSet(d,el){if(!ob)return renderOb();ob[d.k]=d.v;el.parentNode.querySelectorAll('.ob-opt').forEach(b=>b.classList.toggle('on',b===el))},
+  obDay(d){if(!ob)return renderOb();const n=+d.n;ob.days=ob.days.includes(n)?ob.days.filter(x=>x!==n):ob.days.concat(n);renderOb()},
+  obNext(){if(!ob)return renderOb();if(ob.step===4)return finishOb();if(ob.step===3&&ob.days.length<2)return;ob.step++;renderOb();$('#ob').scrollTop=0},
+  obBack(){if(!ob)return renderOb();ob.step=Math.max(0,ob.step-1);renderOb()},
   obSkip(){obSkip=true;if(state.profile){state.profile.done=true}else{state.profile={name:'',goal:null,exp:null,done:true,skipped:true}}ob=null;save();renderOb();render()},
   editProfile(){const p=state.profile||{};ob={step:1,name:p.name||'',goal:p.goal||'muscle',exp:p.exp||'some',days:(state.days&&state.days.length?state.days.slice():[1,3,5])};renderOb()},
   copySum(){const s=sessions.find(x=>x.id===summary.id);copyText(sumText(s),()=>{summary.copied=true;renderSheet()})},
@@ -2129,13 +2164,17 @@ const ACT={
   restSet(d){state.settings.rest=+d.s;save();render()},
   rest15(){restEnd+=15000;showRest()},
   restX(){clearInterval(restIv);$('#rest').className='rest hidden';document.body.classList.remove('resting')},
-  export(){try{localStorage.setItem('gymcoach.backupAt',Date.now())}catch(e){}copyText(JSON.stringify({app:'gymcoach',v:1,state,sessions}),()=>{copied=true;render();setTimeout(()=>{copied=false;softRender()},2000)})},
+  export(){copyText(JSON.stringify({app:'gymcoach',v:1,state,sessions}),()=>{try{localStorage.setItem('gymcoach.backupAt',Date.now())}catch(e){}copied=true;render();setTimeout(()=>{copied=false;softRender()},2000)})},
+  manualDone(){const f=manualOk;manualOk=null;closeSheet();if(f)f()},
   importOpen(){impText='';impErr='';openSheet(sImport)},
   importData(){const o=readBackup();if(!o)return renderSheet();
     if(confirmKey!=='imp'){armConfirm('imp');impErr='';return renderSheet()}
     applyBackup(o)},
-  obRestore(){ob.restore=!ob.restore;impText='';impErr='';renderOb();$('#ob').scrollTop=0},
-  obImport(){const o=readBackup();if(!o)return renderOb();ob=null;applyBackup(o)},
+  obRestore(){if(!ob)return renderOb();ob.restore=!ob.restore;impText='';impErr='';renderOb();$('#ob').scrollTop=0},
+  obImport(){
+    /* the account can finish loading behind this screen: then its workouts stay, and nothing is replaced */
+    if(!ob||!blankApp()){ob=null;impText='';state.notice='Your account finished loading, so your workouts are back and the backup wasn\'t used. To use the backup instead, go to Settings → Restore backup.';save();view='today';return render()}
+    const o=readBackup();if(!o)return renderOb();ob=null;applyBackup(o)},
   removeEx(d){const a=state.active,e=a.entries[d.id];if(confirmKey!=='rm'+d.id){armConfirm('rm'+d.id);return renderSheet()}
     if(e&&e.saved)undoEntry(d.id,e);delete a.entries[d.id];a.exIds=a.exIds.filter(x=>x!==d.id);confirmKey=null;save();closeSheet()},
   reset(){if(confirmKey!=='reset'){armConfirm('reset');return render()}const old=sessions.slice();state=defaultState();sessions=[];confirmKey=null;save();old.forEach(s=>delSession(s.id));render()}
@@ -2157,7 +2196,7 @@ document.addEventListener('input',ev=>{const t=ev.target,k=t.dataset.in;if(!k)re
   else if(k==='rname'){const r=state.routines.find(x=>x.id===id);if(r){r.name=t.value;save()}}
   else if(k==='plate'){plateIn=t.value;const o=$('#plateOut');if(o)o.innerHTML=plateHTML(+t.value||0,state.settings.bar||20)}
   else if(k==='libq'){libQ=t.value;const g=$('#libGrid');if(g){g.innerHTML=libGrid();hydrate(g)}}
-  else if(k==='obname')ob.name=t.value;
+  else if(k==='obname'){if(ob)ob.name=t.value}
   else if(k==='imp')impText=t.value;
   else if(k==='bwkg')bwDraft.kg=t.value;else if(k==='bwwaist')bwDraft.waist=t.value;
   else if(k==='dkg')draft.kg=t.value;else if(k==='dreps')draft.reps=t.value;else if(k==='dsets')draft.sets=t.value;

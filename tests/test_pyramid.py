@@ -13,7 +13,9 @@ with sync_playwright() as p:
     pg.tap('[data-a=choose]');pg.tap('[data-a=chooseTab][data-v=prog]');pg.tap('[data-a=progOpen]');pg.wait_for_timeout(300);pg.screenshot(path=os.path.join(OUT,'q1.png'))
     pg.tap('[data-a=pyrLoad]');pg.wait_for_timeout(300);pg.screenshot(path=os.path.join(OUT,'q2.png'))
     print('routines',pg.evaluate("state.routines.map(r=>r.name+':'+r.ex.length)"))
-    n=pg.evaluate("Object.keys(state.plans).length");print('starts with no preset weights',n==0);assert n==0
+    # one copy of the app has starting weights built in, the public one doesn't
+    own=pg.evaluate("'seeds' in PYR_PROGRAM");n=pg.evaluate("Object.keys(state.plans).length");print('starting weights',own,'targets set',n);assert (n>0)==own
+    pg.evaluate("state.plans={};save()")
     pg.evaluate('closeSheet()');pg.wait_for_timeout(200);pg.screenshot(path=os.path.join(OUT,'q3.png'))
     pg.tap('.big-hero [data-a=start]');pg.tap('[data-a=go]:not([data-g])');pg.wait_for_timeout(200)
     pg.tap('.wo-item >> nth=1');pg.wait_for_timeout(400);pg.screenshot(path=os.path.join(OUT,'q4.png'))

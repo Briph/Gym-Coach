@@ -81,12 +81,12 @@ with sync_playwright() as p:
     pg.evaluate("state.plans['db-bench']={kg:32.5,reps:8,sets:3,at:Date.now()};save()"); pg.wait_for_timeout(1000)
     # another device changes the account meanwhile, then the network comes back
     reload_after(pg, """()=>{const db=JSON.parse(localStorage.getItem('MOCKDB'));const s=JSON.parse(db['data/users/u1/state'].json);
-      s.profile.name='Alexhew';s.plans['leg-press']={kg:100,reps:10,sets:3,at:Date.now()};s.at=Date.now();
+      s.profile.name='Alexis';s.plans['leg-press']={kg:100,reps:10,sets:3,at:Date.now()};s.at=Date.now();
       db['data/users/u1/state']={json:JSON.stringify(s),at:s.at};localStorage.setItem('MOCKDB',JSON.stringify(db));localStorage.setItem('MOCKCFG','{}')}""")
     ready(pg); pg.wait_for_timeout(1500)
     a, _ = account(pg)
     check('1c changes from this phone and another device are both kept', a['plans'].get('db-bench', {}).get('kg') == 32.5 and 'leg-press' in a['plans']
-          and a['profile']['name'] == 'Alexhew' and a.get('notes', {}).get('db-bench') == 'Seat 4', {'plans': a['plans'], 'name': a['profile']['name']})
+          and a['profile']['name'] == 'Alexis' and a.get('notes', {}).get('db-bench') == 'Seat 4', {'plans': a['plans'], 'name': a['profile']['name']})
 
     # 1d. an unfinished workout older than 4 hours is closed once, after the account loads, without undoing the account's newer changes
     stale = dict(ACCT, active={'id': 'w1', 'template': 'push', 'name': 'Push', 'started': NOW - 5 * 3600e3, 'exIds': ['db-bench'], 'check': None, 'skipped': [],
@@ -266,7 +266,7 @@ with sync_playwright() as p:
     opts = pg.evaluate("[...document.querySelectorAll('#sheetPanel [data-a=doPair]')].map(x=>x.dataset.to)")
     pg.tap('[data-a=doPair][data-to=goblet-squat]'); pg.wait_for_timeout(80)
     check('14a combining offers the other strength exercises and keeps the two together', opts == ['leg-curl', 'goblet-squat']
-          and pg.evaluate("state.active.exIds.join()") == 'leg-ext,goblet-squat,leg-curl,bike', [opts, pg.evaluate("state.active.exIds.join()")])
+          and pg.evaluate("pairOrder(state.active).join()") == 'leg-ext,goblet-squat,leg-curl,bike', [opts, pg.evaluate("pairOrder(state.active).join()")])
     check('14b it is remembered in the routine for next time', pg.evaluate("pairOf(getTpl('r-t'),'goblet-squat')") == 'leg-ext')
     RESTING = "document.body.classList.contains('resting')"
     pg.tap('[data-a=tick][data-i="0"]'); r1 = pg.evaluate(RESTING); t1 = pg.inner_text('#pairNext')
@@ -330,7 +330,75 @@ with sync_playwright() as p:
     r = pg.evaluate("[sessions.find(x=>x.id==='sF').entries.length,JSON.parse(JSON.parse(localStorage.getItem('MOCKDB'))['data/users/u1/s-sF'].json).entries.length]")
     check('15i answers given offline survive reopening and reach the account', r == [2, 2], r)
     errs9 = pg.errs; pg.context.close()
+
+    # ---------- 16. bugs found in the second code review ----------
+    def sess(i, **k): return dict({'id': i, 'date': '2026-12-01T08:00:00.000Z', 'template': 'x', 'name': i, 'dur': 600000, 'entries': [{'id': 'db-bench', 'name': 'DB', 'rating': 'easy', 'sets': [{'kg': 20, 'reps': 10}]}]}, **k)
+    def backup(sessions, **st): return json.dumps({'app': 'gymcoach', 'v': 1, 'state': dict(ACCT, **st), 'sessions': sessions})
+    acc = {'data/users/u1/state': acct_doc(ACCT)}
+    for i in ('acc1', 'acc2', 'acc3'): acc['data/users/u1/s-' + i] = {'json': json.dumps(sess(i)), 'date': sess(i)['date']}
+    IN_ACC = "Object.keys(JSON.parse(localStorage.getItem('MOCKDB'))).filter(k=>k.includes('/s-')).map(k=>k.split('/s-')[1]).sort().join()"
+    pg = page(b, mock=True); pg.goto(APP_URL); pg.wait_for_timeout(200)
+    set_mock(pg, acc, {'loadDelay': 2000}); pg.wait_for_timeout(200); pg.evaluate("ACT.bootSkip()"); pg.wait_for_timeout(80)
+    pg.tap('[data-a=obRestore]'); pg.fill('#ob textarea', backup([sess('bk1')])); ready(pg); pg.tap('[data-a=obImport]'); pg.wait_for_timeout(1500)
+    r = [pg.evaluate(IN_ACC), pg.evaluate("sessions.length"), 'finished loading' in pg.inner_text('#app'), pg.locator('#ob.hidden').count()]
+    check('16a account loads behind the restore screen: its workouts are never deleted', r == ['acc1,acc2,acc3', 3, True, 1], r)
+    set_mock(pg, acc, {'loadDelay': 2000}); pg.wait_for_timeout(200); pg.evaluate("ACT.bootSkip()"); pg.wait_for_timeout(80)
+    pg.tap('[data-a=obRestore]'); pg.fill('#ob textarea', backup([sess('bk1')])); pg.tap('[data-a=obImport]'); ready(pg); pg.wait_for_timeout(1500)
+    r = pg.evaluate(IN_ACC); check('16b backup restored before the account loads: both sets of workouts are kept', r == 'acc1,acc2,acc3,bk1', r)
+    set_mock(pg, acc, {'loadDelay': 1500}); pg.wait_for_timeout(200); pg.evaluate("ACT.bootSkip()"); pg.wait_for_timeout(80); pg.fill('[data-in=obname]', 'Sam'); ready(pg); pg.tap('[data-a=obNext]'); pg.wait_for_timeout(300)
+    check('16c account loads while a name is being typed: setup closes cleanly', pg.locator('#ob.hidden').count() == 1 and pg.evaluate("state.profile.name") == 'Alex')
+    e16 = pg.errs; pg.context.close()
+
+    def restored(bk):
+        g = page(b); g.goto(APP_URL); g.wait_for_timeout(250); g.tap('[data-a=obRestore]'); g.fill('#ob textarea', bk); g.tap('[data-a=obImport]'); g.wait_for_timeout(200); return g
+    TOUR = '''(()=>{const go=f=>{try{f()}catch(e){(window.TOUR=window.TOUR||[]).push(String(e))}};for(const v of ['today','lib','hist','set'])go(()=>ACT.tab({v}));
+        const L=x=>Array.isArray(x)?x:[];const ids=[...new Set(['db-bench','bike',...Object.keys(state.plans||{}),...L(state.custom).map(x=>x.id)])];ids.forEach(i=>go(()=>openSheet(sEx,i)));go(()=>(state.routines||[]).forEach(r=>go(()=>openSheet(sRoutine,r.id))));go(()=>openSheet(sChoose));
+        if(state.catchup)go(()=>{openCatch();catchIds().forEach(i=>ACT.catchEdit({id:i}))});if(state.active){go(()=>closeSheet());go(()=>state.active.exIds.forEach(i=>go(()=>openSheet(sLog,i))));go(()=>openPlay(guidedPlayer()));go(()=>closePlay())}go(()=>closeSheet())})()'''
+    g = restored(backup([sess('ok'), {'id': 'bad', 'date': '2026-12-02T08:00:00.000Z'}, sess('b2', entries=[None, {'id': 'db-bench', 'rating': 'easy'}]), 'junk'], plans=None, cfg={'db-bench': 5}, routines=[{'id': 'q'}, None], body='x', active={'exIds': 3}, custom=[{'id': 'c-1', 'name': 'Mine'}]))
+    g.evaluate(TOUR); n1 = g.evaluate("[sessions.length,(state.notice||'').includes('2 workouts'),window.TOUR||0]"); g.reload(); g.wait_for_timeout(250)
+    check('16d a damaged backup is repaired: the app still opens, and it says what was damaged', n1 == [3, True, 0] and g.evaluate("sessions.length") == 3 and len(g.inner_text('#app')) > 50 and not g.errs, [n1, g.errs]); g.context.close()
+    g = page(b); g.goto(APP_URL); g.wait_for_timeout(250); g.tap('[data-a=obRestore]'); g.fill('#ob textarea', json.dumps({'state': {}, 'sessions': [{}, 5]})); g.tap('[data-a=obImport]'); g.wait_for_timeout(150)
+    check('16e an unreadable backup changes nothing', 'damaged' in ' '.join(g.locator('#ob .notice').all_inner_texts()) and g.evaluate("sessions.length") == 0); g.context.close()
+    full = {'custom': [{'id': 'c-9', 'name': 'Mine', 'cat': 'Legs', 'kind': 'machine', 'equip': 'Machine', 'range': [8, 12], 'inc': 5, 'lvl': 'Level', 'steps': ['a'], 'tips': ['b'], 'muscles': 'Quads'}], 'notes': {'db-bench': 'Seat "4" <low>'}, 'cfg': {'db-bench': {'style': 'rise', 'range': [8, 12]}},
+            'plans': {'db-bench': {'kg': 30, 'reps': 10, 'sets': 3, 'why': 'Up → 30', 'at': 5}, 'bike': {'mins': 10, 'level': 2, 'why': 'ok', 'at': 5}}, 'routines': [{'id': 'r-x', 'name': "Alex's", 'ex': ['db-bench', 'c-9', 'bike'], 'sup': [['db-bench', 'c-9']]}], 'notice': 'Hi',
+            'active': {'id': 'w', 'template': 'r-x', 'name': 'Now', 'started': NOW - 60000, 'exIds': ['db-bench', 'c-9', 'bike'], 'skipped': ['plank'], 'sup': [['db-bench', 'c-9']], 'check': {'energy': 'tired', 'sore': ['Core'], 'time': 45},
+                       'entries': {'db-bench': {'sets': [{'kg': '20', 'reps': '10', 'done': True}], 'rating': 'easy', 'saved': True, 'pr': 'Best'}, 'bike': {'cardio': {'mins': '10', 'level': '2', 'incline': '', 'dist': '1', 'cal': ''}, 'sets': [], 'rating': None, 'saved': False}}}}
+    full['catchup'] = dict(json.loads(json.dumps(full['active'])), id='w0', started=NOW - 90000000)
+    good = json.loads(backup([sess('s1', check={'energy': 'normal', 'sore': [], 'time': 60}), sess('s2', auto=True)], **full))
+    g = page(b); g.goto(APP_URL); g.wait_for_timeout(250)
+    same = g.evaluate("([o])=>JSON.stringify(cleanState(o.state))===JSON.stringify(o.state)&&JSON.stringify(cleanSessions(o.sessions))===JSON.stringify(o.sessions)", [good])
+    check('16f good data comes through the check unchanged', same); g.context.close()
+    BAD = '"><img src=x onerror="window.PWN=1">'
+    def poison(v, keep, k=None):
+        if isinstance(v, str): return v if k in keep else v + BAD
+        if isinstance(v, list): return [poison(x, keep, k) for x in v]
+        if isinstance(v, dict): return {(a if 'id' in keep else a + (BAD if k in ('plans', 'notes', 'cfg', 'entries') else '')): poison(x, keep, a) for a, x in v.items()}
+        return v if v is None or isinstance(v, bool) or k in ('started', 'at', 'days', 'v', 'range', 'time') else str(v) + BAD
+    for label, keep in (('text and numbers', {'id', 'ex', 'exIds', 'sup', 'kind', 'date', 'd', 'app', 'template', 'cat', 'skipped', 'style'}), ('ids and names too', {'date', 'kind', 'app'})):
+        for part in ('active', 'catchup'):
+            o = json.loads(json.dumps(good)); o['state'][part] = None; o = poison(o, keep); o['state']['profile']['done'] = True
+            g = restored(json.dumps(o)); g.evaluate(TOUR); g.wait_for_timeout(250); g.evaluate("state.active&&(state.active=null,render())"); g.wait_for_timeout(120)
+            r = [g.evaluate("window.PWN||0"), g.evaluate("sessions.length"), g.locator('img[src=x]').count()]
+            check(f'16g a tampered backup cannot run code ({label}, {"forgotten" if part == "active" else "open"} workout)', r == [0, 2, 0], [r, g.evaluate("window.TOUR"), g.errs]); g.context.close()
+
+    pg = page(b); pg.goto(APP_URL); pg.wait_for_timeout(250); onboard(pg)
+    r = pg.evaluate('''(()=>{state.routines.unshift({id:'q',name:'q',ex:['leg-ext','leg-curl','calf-raise','goblet-squat']});ACT.start({t:'q'});ACT.go({});openSheet(sPair,{id:'leg-ext',routine:''});ACT.doPair({id:'leg-ext',to:'goblet-squat'});
+        const on=pairOrder(getTpl('q')).join();ACT.pairOff({id:'leg-ext'});const off=[getTpl('q').ex.join(),state.active.exIds.join()];setPair(getTpl('q'),'leg-ext','leg-curl');state.active.exIds.push('plank');setPair(state.active,'leg-ext','plank');ACT.pairOff({id:'leg-ext'});return [on,...off,pairOf(getTpl('q'),'leg-ext')]})()''')
+    O = 'leg-ext,leg-curl,calf-raise,goblet-squat'
+    check('16h undoing a pair brings back the original order', r[:3] == ['leg-ext,goblet-squat,leg-curl,calf-raise', O, O], r); check("16i stopping today's pair leaves the routine's own pair alone", r[3] == 'leg-curl', r)
+    r = pg.evaluate('''(()=>{const R=(...x)=>({...defaultState(),routines:x});const loc=R({id:'z',name:'z',ex:['a','b'],sup:[['a','b']]},{id:'y',name:'y',ex:['a','b'],sup:[['a','b']]},{id:'new',name:'n',ex:['a']},{id:'auto',name:'p',ex:['a'],prog:true}),rs=R({id:'z',name:'z',ex:['a','b']},{id:'y',name:'y',ex:['a','b'],sup:[]});
+        const m=mergeState(rs,loc).routines;return [m.map(x=>x.id).join(),(m[0].sup||[]).length,m[1].sup.length]})()''')
+    check('16j two phones changed things: new pairs and own routines are kept, an undone pair stays undone', r == ['z,y,new', 1, 0], r)
+    r = pg.evaluate('''(()=>{localStorage.removeItem('gymcoach.backupAt');Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true});document.execCommand=()=>false;ACT.export();const a=backupAt();ACT.closeSheet();const b=backupAt();ACT.export();ACT.manualDone();return [a,b,backupAt()>0]})()''')
+    check('16k a backup only counts once it has been copied', r == [0, 0, True], r)
+    r = pg.evaluate("(()=>{openSheet(sEx,'leg-ext');draft.reps='-3';draft.kg='-20';ACT.setPlan({id:'leg-ext'});const p=state.plans['leg-ext'];return [p.kg,p.reps]})()"); check('16l targets cannot be negative', r[0] == 0 and r[1] > 0, r)
+    errs10 = pg.errs + e16; pg.context.close()
+    # the offline copy: what's saved as "the app" must be the app
+    ctx = b.new_context(viewport={'width': 375, 'height': 667}); pg = ctx.new_page(); base = APP_URL.rsplit('/', 1)[0] + '/'; pg.goto(base); pg.evaluate("Promise.race([navigator.serviceWorker.ready.then(()=>1),new Promise(r=>setTimeout(r,5000,0))])"); pg.reload(); pg.wait_for_timeout(400)
+    pg.goto(base + 'icon.png'); pg.wait_for_timeout(400); w = ctx.service_workers
+    r = w[0].evaluate("caches.open('gymcoach-v1').then(c=>c.match('./')).then(r=>r?r.headers.get('content-type'):'nothing')") if w else 'no offline file'
+    check('16m opening another file on the site does not replace the offline copy', 'text/html' in r, r); ctx.close()
     b.close()
 
-for e in errs1 + errs2 + errs3 + errs4 + errs5 + errs6 + errs7 + errs8 + errs9: check('no js errors', False, e)
+for e in errs10 + errs1 + errs2 + errs3 + errs4 + errs5 + errs6 + errs7 + errs8 + errs9: check('no js errors', False, e)
 print('\nTOTAL FAILURES', len(fails))

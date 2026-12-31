@@ -33,6 +33,8 @@ with sync_playwright() as p:
     print('active',pg.evaluate('!!state.active'),'sessions',pg.evaluate('sessions.length'),'notice',pg.evaluate('state.notice'))
     pg.screenshot(path=os.path.join(OUT,'q7.png'))
     # no saved -> cleared
-    pg.evaluate("ACT.start({t:'full'})");pg.tap('[data-a=go]:not([data-g])');pg.evaluate("state.active.started=Date.now()-5*3600e3;autoReset();render()")
+    # starting the next workout first asks about the unfinished one
+    pg.evaluate("ACT.start({t:'full'})");print('asked first',pg.locator('[data-a=catchSave]').count()==1);pg.tap('[data-a=catchSave]');pg.wait_for_timeout(100)
+    pg.tap('[data-a=go]:not([data-g])');pg.evaluate("state.active.started=Date.now()-5*3600e3;autoReset();render()")
     print('cleared',pg.evaluate('!!state.active'),pg.evaluate('state.notice'),'sessions',pg.evaluate('sessions.length'))
     print(errs)

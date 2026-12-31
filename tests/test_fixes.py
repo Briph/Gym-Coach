@@ -257,7 +257,80 @@ with sync_playwright() as p:
         pg.evaluate("ACT.editProfile();ACT.obBack()"); check('13d not offered over existing data', pg.locator('#ob [data-a=obRestore]').count() == 0)
     else: check('13 restore is offered on the first setup screen', False)
     errs7 = pg.errs; pg.context.close()
+
+    # ---------- 14. combined sets (supersets) ----------
+    pg = page(b); pg.goto(APP_URL); pg.wait_for_timeout(300); onboard(pg)
+    pg.evaluate("state.routines.unshift({id:'r-t',name:'Legs T',ex:['leg-ext','leg-curl','goblet-squat','bike']});state.plans['leg-ext']={kg:30,reps:10,sets:3};state.plans['goblet-squat']={kg:12,reps:10,sets:3};save();ACT.start({t:'r-t'})")
+    pg.tap('[data-a=go]:not([data-g])'); pg.wait_for_timeout(100); pg.evaluate("openSheet(sLog,'leg-ext')")
+    pg.tap('[data-a=pairOpen]'); pg.wait_for_timeout(80)
+    opts = pg.evaluate("[...document.querySelectorAll('#sheetPanel [data-a=doPair]')].map(x=>x.dataset.to)")
+    pg.tap('[data-a=doPair][data-to=goblet-squat]'); pg.wait_for_timeout(80)
+    check('14a combining offers the other strength exercises and keeps the two together', opts == ['leg-curl', 'goblet-squat']
+          and pg.evaluate("state.active.exIds.join()") == 'leg-ext,goblet-squat,leg-curl,bike', [opts, pg.evaluate("state.active.exIds.join()")])
+    check('14b it is remembered in the routine for next time', pg.evaluate("pairOf(getTpl('r-t'),'goblet-squat')") == 'leg-ext')
+    RESTING = "document.body.classList.contains('resting')"
+    pg.tap('[data-a=tick][data-i="0"]'); r1 = pg.evaluate(RESTING); t1 = pg.inner_text('#pairNext')
+    pg.tap('#pairNext [data-a=pairGo]'); pg.wait_for_timeout(80); pg.tap('[data-a=tick][data-i="0"]'); r2 = pg.evaluate(RESTING); t2 = pg.inner_text('#pairNext')
+    check('14c no rest until both have done the set, then on to the next one', not r1 and r2 and 'Goblet Squat, set 1' in t1 and 'Leg Extension, set 2' in t2, [r1, t1, r2, t2])
+    pg.evaluate("ACT.restX();closeSheet();state.active.entries={};save();say=()=>{};openPlay(guidedPlayer())"); pg.wait_for_timeout(80)
+    trail = []
+    for i in range(6):
+        trail.append(pg.evaluate("play.cur().id+' '+(play.set+1)")); pg.tap('[data-a=pDone]'); pg.wait_for_timeout(40)
+        ph = pg.evaluate("play.phase"); trail.append(ph)
+        if ph == 'rest': pg.evaluate("play.end=0;play.tick()"); pg.wait_for_timeout(40)
+    want = ['leg-ext 1', 'set', 'goblet-squat 1', 'rest', 'leg-ext 2', 'set', 'goblet-squat 2', 'rest', 'leg-ext 3', 'set', 'goblet-squat 3', 'rate']
+    check('14d guided workout alternates the two and rests after each round', trail == want, trail)
+    pg.tap('[data-a=pRate][data-r=medium]'); pg.tap('[data-a=pNextEx]'); q = pg.evaluate("play.phase+' '+play.cur().id"); pg.tap('[data-a=pRate][data-r=easy]'); pg.tap('[data-a=pNextEx]')
+    check('14e each one gets its own rating, then the workout moves on', q == 'rate leg-ext' and pg.evaluate("play.cur().id") == 'leg-curl'
+          and pg.evaluate("state.active.entries['goblet-squat'].rating+state.active.entries['leg-ext'].rating") == 'mediumeasy', q)
+    pg.evaluate("closePlay();state.active.entries={};save();openPlay(guidedPlayer())"); pg.tap('[data-a=pDone]'); pg.tap('[data-a=pSkip]'); pg.wait_for_timeout(50)
+    r = pg.evaluate("play.phase+' '+play.cur().id+' '+(play.set+1)"); pg.tap('[data-a=pDone]'); r2 = pg.evaluate("play.phase+' '+play.cur().id")
+    check('14f skipping one carries on with the other, with normal rests', r == 'set leg-ext 2' and r2 == 'rest leg-ext', [r, r2])
+    pg.evaluate("closePlay();openSheet(sLog,'leg-ext')"); pg.tap('#sheetPanel .swap[data-a=pairOff]'); pg.wait_for_timeout(50)
+    check('14g combining can be undone, in the routine too', pg.evaluate("pairOf(state.active,'leg-ext')===null&&pairOf(getTpl('r-t'),'leg-ext')===null"))
+    pg.evaluate("closeSheet();openSheet(sRoutine,'r-t')"); pg.tap('.r-row [data-a=pairOpen] >> nth=0'); pg.tap('[data-a=pairPick]'); pg.wait_for_timeout(50); pg.evaluate("ACT.pcat({c:'Core'})")
+    nocardio = pg.locator('#sheetPanel .chip[data-c=Cardio]').count() == 0; pg.tap('[data-a=doPair] >> nth=0'); pg.wait_for_timeout(50)
+    r = pg.evaluate("[getTpl('r-t').ex.length,getEx(pairOf(getTpl('r-t'),getTpl('r-t').ex[0])).cat]")
+    check('14h an exercise from the library can be combined in a routine', nocardio and r == [5, 'Core'] and pg.evaluate("document.documentElement.scrollWidth<=innerWidth"), r)
+    pg.evaluate("closeSheet();ACT.discard();ACT.discard()"); check('14i the question asks about the last set', 'last set' in pg.evaluate("rateBtns('leg-ext',{},false)") and 'last set' not in pg.evaluate("rateBtns('bike',{},true)"))
+
+    # ---------- 15. a forgotten workout asks what you did ----------
+    def forget(js):
+        pg.evaluate("ACT.start({t:'r-u'})"); pg.tap('[data-a=go]:not([data-g])'); pg.evaluate(js); pg.evaluate("state.active.started=Date.now()-20*3600e3;save();autoReset();render()"); pg.wait_for_timeout(50)
+    pg.evaluate("state.routines.unshift({id:'r-u',name:'Legs U',ex:['leg-ext','leg-curl','goblet-squat','bike','plank']});state.plans['goblet-squat']={kg:0,reps:10,sets:3};save()")
+    forget('''(()=>{const e=ensureEntry('leg-ext');e.rating='medium';saveEntry('leg-ext');
+        const c=ensureEntry('leg-curl');c.sets=[[25,12],[25,10],[25,10]].map(([kg,reps],i)=>({kg:String(kg),reps:String(reps),done:i<2}))})()''')
+    card = pg.inner_text('#app')
+    check('15a what was saved is kept, and the home screen asks about the rest', pg.evaluate("sessions[0].entries.length") == 1 and "wasn't finished" in card and 'other 4' in card, card[:300])
+    pg.evaluate("ACT.start({t:'r-u'})"); pg.wait_for_timeout(80); txt = pg.inner_text('#sheetPanel')
+    check('15b starting the next workout asks first', 'What did you do?' in txt and pg.evaluate("!state.active"), txt[:200])
+    check('15c ticked sets that were never rated are not lost', '2 sets · 12/10 @ 25 kg' in txt, txt[:400])
+    pg.tap('[data-a=catchRate][data-id=leg-curl][data-r=hard]'); pg.tap('[data-a=catchRate][data-id=goblet-squat][data-r=easy]'); pg.tap('[data-a=catchRate][data-id=bike][data-r=medium]')
+    pg.tap('[data-a=catchEdit][data-id=bike]'); pg.fill('[data-in=umins]', ''); pg.tap('[data-a=catchSave]'); pg.wait_for_timeout(120)
+    check('15d a missing number is explained, and nothing is half-saved', 'minutes' in pg.inner_text('#sheetPanel .notice') and pg.evaluate("sessions[0].entries.length") == 1)
+    pg.fill('[data-in=umins]', '12'); pg.tap('[data-a=catchSave]'); pg.wait_for_timeout(120)
+    r = pg.evaluate("({n:sessions.length,ids:sessions[0].entries.map(e=>e.id).join(),mins:sessions[0].entries.find(e=>e.id==='bike').cardio.mins,day:new Date(sessions[0].date).getTime()<Date.now()-19*3600e3,plan:state.plans['leg-curl'].last.rating,left:!!state.catchup,sheet:document.querySelector('#sheetPanel').innerText.includes('Start guided')})")
+    check('15e answers go into that day, in order, and the coach learns from them', r == {'n': 1, 'ids': 'leg-ext,leg-curl,goblet-squat,bike', 'mins': 12, 'day': True, 'plan': 'hard', 'left': False, 'sheet': True}, r)
+    pg.evaluate("closeSheet()"); forget("0")
+    pg.tap('[data-a=catchOpen]'); pg.wait_for_timeout(80); none = "I didn't do this workout" in pg.inner_text('#sheetPanel'); pg.tap('[data-a=catchAll]'); pg.wait_for_timeout(50)
+    lab = pg.inner_text('[data-a=catchSave]'); pg.tap('[data-a=catchSave]'); pg.wait_for_timeout(100)
+    check('15f nothing logged at all: one tap says "I did all of these"', none and lab == 'Save 5 exercises' and pg.evaluate("sessions.length===2&&sessions[0].entries.length===5"), lab)
+    forget("0"); pg.tap('[data-a=catchOpen]'); pg.tap('[data-a=catchSave]'); pg.wait_for_timeout(100)
+    check('15g "I didn\'t do this workout" saves nothing and stops asking', pg.evaluate("sessions.length===2&&!state.catchup") and pg.locator('[data-a=catchOpen]').count() == 0)
+    forget("(()=>{ensureEntry('leg-ext').rating='easy';saveEntry('leg-ext')})()"); pg.evaluate("ACT.catchOpen();ACT.catchRate({id:'leg-curl',r:'easy'});closeSheet()"); pg.reload(); pg.wait_for_timeout(300)
+    check('15h half-answered, then reopened: still there', pg.evaluate("state.catchup.entries['leg-curl'].rating") == 'easy' and pg.locator('[data-a=catchOpen]').count() == 1)
+    errs8 = pg.errs; pg.context.close()
+    # filled in while the account can't be reached, then the app is reopened
+    pg = page(b, mock=True); pg.goto(APP_URL); pg.wait_for_timeout(300)
+    s1 = {'id': 'sF', 'date': '2026-12-01T08:00:00.000Z', 'template': 'push', 'name': 'F', 'dur': 1800000, 'auto': True, 'entries': [{'id': 'db-bench', 'name': 'DB', 'rating': 'medium', 'sets': [{'kg': 20, 'reps': 10}]}]}
+    set_mock(pg, {'data/users/u1/state': acct_doc(ACCT), 'data/users/u1/s-sF': {'json': json.dumps(s1), 'date': s1['date']}}); ready(pg)
+    set_cfg(pg, {'failWrites': 99}); ready(pg)
+    pg.evaluate("(()=>{const o=sessions.find(x=>x.id==='sF');const s=Object.assign({},o,{entries:o.entries.concat({id:'lateral',name:'L',rating:'easy',sets:[{kg:5,reps:12}]})});sessions=sessions.map(x=>x.id==='sF'?s:x);save();putSession(s)})()"); pg.wait_for_timeout(300)
+    set_cfg(pg, {}); ready(pg); pg.wait_for_timeout(1500)
+    r = pg.evaluate("[sessions.find(x=>x.id==='sF').entries.length,JSON.parse(JSON.parse(localStorage.getItem('MOCKDB'))['data/users/u1/s-sF'].json).entries.length]")
+    check('15i answers given offline survive reopening and reach the account', r == [2, 2], r)
+    errs9 = pg.errs; pg.context.close()
     b.close()
 
-for e in errs1 + errs2 + errs3 + errs4 + errs5 + errs6 + errs7: check('no js errors', False, e)
+for e in errs1 + errs2 + errs3 + errs4 + errs5 + errs6 + errs7 + errs8 + errs9: check('no js errors', False, e)
 print('\nTOTAL FAILURES', len(fails))
